@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Still frame recovery</title>
+<meta name="description" content="Browser tool that turns a video of a still picture into one cleaner image. Load a clip, trim it, mask edges and captions, and it aligns the frames and averages out compression noise, for panning or steady shots. Shows a before/after wipe and a coverage map. White page with a dark viewer and yellow controls. Also called an image stacker or video super-resolution tool.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101418);--ink:light-dark(#101418,#f1f3f5);--soft:light-dark(#55606b,#a9b3bd);--line:light-dark(#d4d9de,#36404a);--fill:light-dark(#f1f3f5,#1c232a);--y:#ffd84a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif;overflow-x:clip}
+main,header{max-width:1240px;margin:auto;padding:0 16px}
+h1{font-size:32px;line-height:1.05;margin:20px 0 6px;letter-spacing:-.02em}h2{font-size:18px;margin:0 0 10px}
+p{margin:0;max-width:68ch}.s{color:var(--soft);font-size:14px}
+button,.btn{font:600 15px Manrope,system-ui,sans-serif;min-height:44px;padding:9px 15px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:disabled{opacity:.4;cursor:default}.go{background:var(--y);border-color:var(--y);color:#101418}
+:focus-visible,.btn:focus-within{outline:3px solid #2f7de1;outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<header><h1>Still frame recovery</h1><p class="s">Turns a video of a still picture into one cleaner image. Videos stay on your device.</p></header>
+<style>
+main{display:grid;gap:22px;padding-block:14px 48px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tabs{overflow-x:auto;flex-wrap:nowrap;padding:3px}.tabs button{flex:none}
+#stage{position:relative;background:#101418;border-radius:10px;height:min(58vh,620px);min-height:260px;overflow:auto;margin-block:8px}
+#pad{position:relative;margin:auto}
+#pad canvas{position:absolute;inset:0;width:100%;height:100%}
+#stage.px canvas{image-rendering:pixelated}
+#wrap{position:relative}
+#bar{position:absolute;top:8px;bottom:8px;width:3px;margin-left:-1px;background:var(--y);pointer-events:none}
+.tag{position:absolute;top:18px;background:#101418d9;color:#fff;font-size:13px;padding:2px 8px;border-radius:5px;pointer-events:none}
+#tl{left:10px}#tr{right:10px}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:light-dark(#101418,#ffd84a)}
+#key{display:flex;gap:10px;align-items:center;font-size:14px}#key i{flex:1;max-width:260px;height:14px;border-radius:3px;background:linear-gradient(90deg,#2a1d52,#b0416b,#ffd84a)}
+#prog{height:8px;border-radius:4px;background:var(--fill);overflow:hidden}#prog b{display:block;height:100%;width:0;background:var(--y)}
+#msg{min-height:24px}
+@media(min-width:960px){main{grid-template-columns:minmax(0,1fr) 370px;align-items:start}#left{position:sticky;top:12px}}
+</style>
+<main>
+<section id="left" aria-label="Viewer">
+<div class="row tabs" id="tabs">
+<button data-v="src" id="v-src" aria-pressed="true">Source</button><button data-v="cmp" id="v-cmp" disabled>Compare</button><button data-v="out" id="v-out" disabled>Stacked</button><button data-v="one" id="v-one" disabled>Best frame</button><button data-v="cov" id="v-cov" disabled>Coverage</button></div>
+<div id="wrap"><div id="stage" tabindex="0" aria-label="Picture"><div id="pad"><canvas id="ca"></canvas><canvas id="cb"></canvas></div></div>
+<div id="bar" hidden></div><span class="tag" id="tl" hidden>Best single frame</span><span class="tag" id="tr" hidden>Stacked</span></div>
+<label id="wipeL" hidden><span class="s">Slide to compare</span><input type="range" id="wipe" min="0" max="100" value="50"></label>
+<div id="key" hidden><span>Few samples</span><i></i><span id="kmax"></span></div>
+<div class="row" id="zoom"><span class="s">Zoom</span><button data-z="0" id="z-fit" aria-pressed="true">Fit</button><button data-z="1" id="z-1">1×</button><button data-z="2" id="z-2">2×</button><button data-z="4" id="z-4">4×</button></div>
+<div style="margin-top:10px"><div id="prog" hidden><b></b></div><p id="msg" role="status">Preparing the sample clip…</p></div>
+<style>#strip{display:flex;align-items:flex-end;height:54px;gap:1px;margin-top:10px;border-bottom:1px solid var(--line)}#strip i{flex:1;background:var(--ink);min-height:2px}#strip i.d{background:light-dark(#9aa5b0,#697582)}#strip i.x{background:#e0452f;height:5px!important}</style>
+<div id="sbox" hidden><div id="strip" aria-hidden="true"></div><p class="s">How much each frame counted, first to last. Grey bars are near-duplicates sharing one vote; short red marks are frames that wouldn't line up.</p></div>
+</section>
+<style>
+#ctl{display:grid;gap:22px}.f{display:grid;gap:2px;margin-bottom:8px}.f>span{display:flex;justify-content:space-between;font-weight:600;font-size:15px}.f output{font-weight:400;color:var(--soft)}
+select{font:16px Manrope,system-ui,sans-serif;width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);padding:8px}
+.chk{display:flex;gap:10px;align-items:center;min-height:44px}.chk input{width:22px;height:22px;accent-color:light-dark(#101418,#ffd84a)}
+.btn input{position:absolute;opacity:0;width:1px;height:1px}
+summary{font-weight:700;font-size:18px;min-height:44px;cursor:pointer;display:list-item;padding-top:8px}
+</style>
+<section id="ctl" aria-label="Controls">
+<div><h2>Clip</h2><div class="row"><label class="btn go">Choose video<input type="file" id="file" accept="video/*"></label><button id="sample">Use sample</button></div>
+<p class="s" id="info" style="margin-top:6px"></p></div>
+<div><h2>What to use</h2>
+<label class="f"><span>Start <output id="o-a"></output></span><input type="range" id="a" min="0" max="1000" value="0"></label>
+<label class="f"><span>End <output id="o-b"></output></span><input type="range" id="b" min="0" max="1000" value="1000"></label>
+<label class="f"><span>Trim left and right <output id="o-cx"></output></span><input type="range" id="cx" min="0" max="40" value="10"></label>
+<label class="f"><span>Trim top and bottom <output id="o-cy"></output></span><input type="range" id="cy" min="0" max="40" value="10"></label>
+<div class="row"><button id="box" aria-pressed="false">Mark area to ignore</button><button id="unbox" disabled>Clear areas</button></div>
+<p class="s" style="margin-top:6px">Ignore captions, logos or anything fixed to the screen that isn't part of the picture.</p></div>
+<label class="f"><span>How the clip was made</span><select id="model"><option value="8">Someone filming a picture</option><option value="4">Digital pan, zoom or still</option><option value="2">Slides only, no zoom or tilt</option></select></label>
+<details><summary>Quality settings</summary>
+<label class="f"><span>Frames to sample <output id="o-n"></output></span><input type="range" id="n" min="10" max="200" step="5" value="60"></label>
+<label class="f"><span>Working size</span><select id="size"><option value="720">720 px, fastest</option><option value="1280" selected>1280 px</option><option value="1920">1920 px, slow</option></select></label>
+<label class="f"><span>Output scale</span><select id="scale"><option value="1">1×</option><option value="1.5">1.5×</option><option value="2">2×, for slow pans</option></select></label>
+<label class="f"><span>Favour frame centre <output id="o-ctr"></output></span><input type="range" id="ctr" min="0" max="100" value="50"></label>
+<label class="chk"><input type="checkbox" id="rob" checked>Reject glare and passing objects</label>
+<label class="chk"><input type="checkbox" id="exp" checked>Even out exposure and dark corners</label>
+</details>
+<div class="row"><button class="go" id="run" disabled>Stack frames</button><button id="stop" hidden>Stop</button></div>
+<div id="after" hidden><h2>Finish</h2><label class="f"><span>Sharpen <output id="o-sh"></output></span><input type="range" id="sh" min="0" max="200" value="50"></label>
+<div class="row"><button id="save">Save PNG</button></div><p class="s" id="smsg" role="status"></p></div>
+</section></main>
+
+<script id="wk" type="text/plain">
+// Worker: stores frames, aligns them, combines them. All poses are 3x3 matrices mapping
+// normalised frame coordinates (centre 0, long side -1..1) to normalised canvas coordinates.
+let F=[],W=0,Hh=0,S=1,CX=0,CY=0,fin=null;
+const say=(p,t)=>postMessage({t:'p',p,m:t});
+const mul=(a,b)=>{const r=[];for(let i=0;i<3;i++)for(let j=0;j<3;j++)r.push(a[i*3]*b[j]+a[i*3+1]*b[3+j]+a[i*3+2]*b[6+j]);return r};
+const nrm=h=>h.map(x=>x/h[8]);
+const inv=m=>{const[a,b,c,d,e,f,g,h,i]=m,A=e*i-f*h,B=f*g-d*i,C=d*h-e*g,D=a*A+b*B+c*C;return[A,c*h-b*i,b*f-c*e,B,a*i-c*g,c*d-a*f,C,b*g-a*h,a*e-b*d].map(x=>x/D)};
+const app=(h,u,v)=>{const w=h[6]*u+h[7]*v+h[8];return[(h[0]*u+h[1]*v+h[2])/w,(h[3]*u+h[4]*v+h[5])/w]};
+const I3=[1,0,0,0,1,0,0,0,1];
+
+function addFrame(buf,w,h){
+  if(!F.length){W=w;Hh=h;S=Math.max(w,h)/2;CX=(w-1)/2;CY=(h-1)/2}
+  const d=new Uint8ClampedArray(buf),n=w*h,rgb=new Uint8Array(n*3),g=new Uint8Array(n);
+  for(let i=0,j=0,k=0;i<n;i++,j+=4,k+=3){const r=rgb[k]=d[j],e=rgb[k+1]=d[j+1],b=rgb[k+2]=d[j+2];g[i]=(r*77+e*150+b*29)>>8}
+  const f={rgb,g,H:null,ok:false,gain:[1,1,1],sharp:1,z:0,w:1,lead:F.length};
+  if(F.length){const L=F[F.length-1].lead,q=F[L].g;let s=0,c=0;for(let i=0;i<n;i+=7){s+=Math.abs(q[i]-g[i]);c++}if(s/c<0.8)f.lead=L}
+  F.push(f);
+}
+// 3x3 blur keeping invalid (<0) pixels invalid
+function blur(a,w,h){const o=new Float32Array(a);for(let y=1;y<h-1;y++)for(let x=1,i=y*w+1;x<w-1;x++,i++){if(a[i]<0)continue;
+  const p=a[i-w-1],q=a[i-w],r=a[i-w+1],s=a[i-1],t=a[i+1],u=a[i+w-1],v=a[i+w],z=a[i+w+1];
+  if(p<0||q<0||r<0||s<0||t<0||u<0||v<0||z<0)continue;o[i]=(p+r+u+z+2*(q+s+t+v)+4*a[i])/16}return o}
+// remove slow shading (dark corners, exposure) so it can't steer the alignment
+function flat(g,w,h,r){const sum=new Float64Array((w+1)*(h+1)),ct=new Float64Array((w+1)*(h+1)),o=new Float32Array(g.length),R=w+1;
+  for(let y=0;y<h;y++){let a=0,c=0;for(let x=0;x<w;x++){const v=g[y*w+x];if(v>=0){a+=v;c++}const k=(y+1)*R+x+1;sum[k]=sum[k-R]+a;ct[k]=ct[k-R]+c}}
+  for(let y=0;y<h;y++){const a=Math.max(0,y-r)*R,b=Math.min(h,y+r+1)*R;for(let x=0;x<w;x++){const i=y*w+x;if(g[i]<0){o[i]=-1;continue}const c=Math.max(0,x-r),d=Math.min(w,x+r+1);o[i]=g[i]-(sum[b+d]-sum[a+d]-sum[b+c]+sum[a+c])/(ct[b+d]-ct[a+d]-ct[b+c]+ct[a+c])+300}}return o}
+function pyr(g0,w,h,s,ox,oy,min){const g=flat(g0,w,h,Math.round(s*.16)),L=[{g:blur(blur(g,w,h),w,h),w,h,s,ox,oy}];
+  while(Math.max(w,h)>min){const W2=w>>1,H2=h>>1,o=new Float32Array(W2*H2),a=L[L.length-1].g;
+    for(let y=0;y<H2;y++)for(let x=0;x<W2;x++){const i=2*y*w+2*x,p=a[i],q=a[i+1],r=a[i+w],t=a[i+w+1];o[y*W2+x]=(p<0||q<0||r<0||t<0)?-1:(p+q+r+t)/4}
+    w=W2;h=H2;s/=2;ox=(ox+.5)/2-.5;oy=(oy+.5)/2-.5;L.push({g:o,w,h,s,ox,oy})}
+  return L}
+const framePyr=(f,mask,min)=>{const g=new Float32Array(W*Hh);for(let i=0;i<g.length;i++)g[i]=mask[i]?f.g[i]:-1;return pyr(g,W,Hh,S,CX,CY,min)};
+// informative pixels of a level with gradients in normalised units
+function pick(L,lim){const{g,w,h,s,ox,oy}=L,st=Math.max(1,Math.floor(Math.sqrt(w*h/(lim*2)))),c=[],m=[];
+  for(let y=1;y<h-1;y+=st)for(let x=1;x<w-1;x+=st){const i=y*w+x,a=g[i-1],b=g[i+1],p=g[i-w],q=g[i+w];if(g[i]<0||a<0||b<0||p<0||q<0)continue;
+    const gx=(b-a)/2,gy=(q-p)/2;c.push((x-ox)/s,(y-oy)/s,g[i],gx*s,gy*s);m.push(gx*gx+gy*gy)}
+  const t=Float32Array.from(m).sort()[m.length>>1]||0,o=[];
+  for(let i=0;i<m.length;i++)if(m[i]>=t)o.push(c[i*5],c[i*5+1],c[i*5+2],c[i*5+3],c[i*5+4]);
+  return{d:Float32Array.from(o),n:o.length/5}}
+function samp(T,x,y){const i=Math.floor(x),j=Math.floor(y);if(i<0||j<0||i>=T.w-1||j>=T.h-1)return -1;const k=j*T.w+i,g=T.g,a=g[k],b=g[k+1],c=g[k+T.w],d=g[k+T.w+1];
+  if(a<0||b<0||c<0||d<0)return -1;const u=x-i,v=y-j;return(a+(b-a)*u)*(1-v)+(c+(d-c)*u)*v}
+function solve(A,b,n){for(let i=0;i<n;i++){for(let j=0;j<=i;j++){let s=A[i*n+j];for(let k=0;k<j;k++)s-=A[i*n+k]*A[j*n+k];if(i===j){if(s<=1e-12)return null;A[i*n+i]=Math.sqrt(s)}else A[i*n+j]=s/A[j*n+j]}}
+  for(let i=0;i<n;i++){let s=b[i];for(let k=0;k<i;k++)s-=A[i*n+k]*b[k];b[i]=s/A[i*n+i]}
+  for(let i=n-1;i>=0;i--){let s=b[i];for(let k=i+1;k<n;k++)s-=A[k*n+i]*b[k];b[i]=s/A[i*n+i]}return b}
+// robust Gauss-Newton alignment; m = 2 shift, 4 +zoom/rotate, 8 +perspective
+function lk(P,T,H,m,iters){const N=m+2,J=new Float64Array(N),d=P.d;let g=1,b=0,c2=900,z=0,frac=0;
+  for(let it=0;it<iters;it++){const A=new Float64Array(N*N),B=new Float64Array(N),hist=new Uint32Array(256);let n=0,sa=0,sb=0,saa=0,sbb=0,sab=0;
+    const[h0,h1,h2,h3,h4,h5,h6,h7,h8]=H;
+    for(let i=0,k=0;i<P.n;i++,k+=5){const u=d[k],v=d[k+1],w=h6*u+h7*v+h8,t=samp(T,(h0*u+h1*v+h2)/w*T.s+T.ox,(h3*u+h4*v+h5)/w*T.s+T.oy);if(t<0)continue;
+      const I=d[k+2],r=I-g*t-b,gx=d[k+3],gy=d[k+4];n++;sa+=I;sb+=t;saa+=I*I;sbb+=t*t;sab+=I*t;hist[Math.min(255,Math.abs(r)*4|0)]++;
+      const q=1/(1+r*r/c2),wt=q*q;
+      J[0]=gx;J[1]=gy;if(m>2){J[2]=gx*u+gy*v;J[3]=gy*u-gx*v}if(m>4){J[4]=gx*u-gy*v;J[5]=gx*v+gy*u;const e=J[2];J[6]=-u*e;J[7]=-v*e}J[m]=t;J[m+1]=1;
+      for(let a=0;a<N;a++){const x=J[a]*wt;B[a]+=x*r;for(let e=0;e<=a;e++)A[a*N+e]+=x*J[e]}}
+    frac=n/P.n;if(n<60)return{H,z:0,frac:0};
+    const va=saa/n-(sa/n)**2,vb=sbb/n-(sb/n)**2;z=(sab/n-sa*sb/n/n)/Math.sqrt(va*vb+1e-9);
+    let s=0,md=0;while(s<n/2)s+=hist[md++];c2=Math.max(4,(md/4*1.48*2.5)**2);
+    for(let a=0;a<N;a++)A[a*N+a]*=1.0005,A[a*N+a]+=1e-6;
+    const x=solve(A,B,N);if(!x||!isFinite(x[0]))break;
+    const q=[0,1,2,3,4,5,6,7].map(i=>i<m?x[i]:0);
+    H=nrm(mul(H,[1+q[2]+q[4],-q[3]+q[5],q[0],q[3]+q[5],1+q[2]-q[4],q[1],q[6],q[7],1]));g+=x[m];b+=x[m+1];
+    if(q.reduce((s,x)=>s+Math.abs(x),0)*T.s<0.008)break}
+  return{H,z,frac}}
+function coarse(L,T,H){const P=pick(L,450),d=P.d,R=Math.round(.75*T.s);let best=-9,bx=0,by=0;const X=[],Y=[];
+  for(let i=0;i<P.n;i++){const q=app(H,d[i*5],d[i*5+1]);X.push(q[0]*T.s+T.ox);Y.push(q[1]*T.s+T.oy)}
+  for(let y=-R;y<=R;y++)for(let x=-R;x<=R;x++){let n=0,a=0,b=0,aa=0,bb=0,ab=0;
+    for(let i=0;i<P.n;i++){const p=Math.round(X[i]+x),q=Math.round(Y[i]+y);if(p<0||q<0||p>=T.w||q>=T.h)continue;const t=T.g[q*T.w+p];if(t<0)continue;const v=d[i*5+2];n++;a+=v;b+=t;aa+=v*v;bb+=t*t;ab+=v*t}
+    if(n<P.n*.35)continue;const z=(ab/n-a*b/n/n)/Math.sqrt((aa/n-(a/n)**2)*(bb/n-(b/n)**2)+1e-6)-.12*(1-n/P.n);if(z>best){best=z;bx=x;by=y}}
+  return nrm(mul([1,0,bx/T.s,0,1,by/T.s,0,0,1],H))}
+function sane(H){const a=W/2/S,b=Hh/2/S,c=[[-a,-b],[a,-b],[a,b],[-a,b]].map(p=>app(H,...p));let A=0,sg=true;
+  for(let i=0;i<4;i++){const p=c[i],q=c[(i+1)%4],r=c[(i+2)%4];A+=p[0]*q[1]-q[0]*p[1];if((q[0]-p[0])*(r[1]-q[1])-(q[1]-p[1])*(r[0]-q[0])<=0)sg=false}
+  const k=A/2/(4*a*b);return sg&&k>.12&&k<8&&c.every(p=>Math.abs(p[0])<9&&Math.abs(p[1])<9)}
+
+function geom(sc,maxPx,cr){let x0=9e9,y0=9e9,x1=-9e9,y1=-9e9;const a=(W/2)*(1-2*cr[0])/S,b=(Hh/2)*(1-2*cr[1])/S;
+  for(const f of F)if(f.ok)for(const p of[[-a,-b],[a,-b],[a,b],[-a,b]]){const q=app(f.H,...p);x0=Math.min(x0,q[0]);x1=Math.max(x1,q[0]);y0=Math.min(y0,q[1]);y1=Math.max(y1,q[1])}
+  let s=S*sc;const px=(x1-x0)*(y1-y0)*s*s;if(px>maxPx)s*=Math.sqrt(maxPx/px);
+  return{w:Math.ceil((x1-x0)*s)+1,h:Math.ceil((y1-y0)*s)+1,s,ox:-x0*s,oy:-y0*s}}
+// weighted combination. ref = earlier result used to reject outliers
+function render(G,o,ref,cubic,only,tick){const n=G.w*G.h,A=new Float32Array(n*3),Q=new Float32Array(n),V2=new Float32Array(n),px=[0,0,0];let done=0;
+  for(const f of F){if(!f.ok||(only&&f!==only))continue;if(tick)tick(done++);
+    const iH=inv(f.H),rgb=f.rgb,[g0,g1,g2]=only?[1,1,1]:f.gain,a=W/2/S,b=Hh/2/S,c=[[-a,-b],[a,-b],[a,b],[-a,b]].map(p=>app(f.H,...p));
+    const X0=Math.max(0,Math.floor(Math.min(...c.map(p=>p[0]))*G.s+G.ox)),X1=Math.min(G.w-1,Math.ceil(Math.max(...c.map(p=>p[0]))*G.s+G.ox)),Y0=Math.max(0,Math.floor(Math.min(...c.map(p=>p[1]))*G.s+G.oy)),Y1=Math.min(G.h-1,Math.ceil(Math.max(...c.map(p=>p[1]))*G.s+G.oy));
+    const du=1/G.s,da=iH[0]*du,db=iH[3]*du,dc=iH[6]*du;
+    for(let Y=Y0;Y<=Y1;Y++){const v=(Y-G.oy)/G.s,u=(X0-G.ox)/G.s;let p=iH[0]*u+iH[1]*v+iH[2],q=iH[3]*u+iH[4]*v+iH[5],r=iH[6]*u+iH[7]*v+iH[8];
+      for(let X=X0,k=Y*G.w+X0;X<=X1;X++,k++,p+=da,q+=db,r+=dc){const x=p/r*S+CX,y=q/r*S+CY;if(!(x>=1&&y>=1&&x<W-2&&y<Hh-2))continue;
+        const i=x|0,j=y|0,fx=x-i,fy=y-j,np=(fy>=.5?j+1:j)*W+(fx>=.5?i+1:i);let w=only?1:o.wm[np]*f.w;if(w<=0)continue;
+        let k0=(j*W+i)*3,R,E,B;
+        if(cubic){const a0=((-.5*fx+1)*fx-.5)*fx,a1=(1.5*fx-2.5)*fx*fx+1,a2=((-1.5*fx+2)*fx+.5)*fx,a3=(.5*fx-.5)*fx*fx,W3=W*3;
+          R=E=B=0;let kk=k0-W3-3;for(let m=0;m<4;m++,kk+=W3){const wy=m===0?((-.5*fy+1)*fy-.5)*fy:m===1?(1.5*fy-2.5)*fy*fy+1:m===2?((-1.5*fy+2)*fy+.5)*fy:(.5*fy-.5)*fy*fy;
+            R+=wy*(a0*rgb[kk]+a1*rgb[kk+3]+a2*rgb[kk+6]+a3*rgb[kk+9]);E+=wy*(a0*rgb[kk+1]+a1*rgb[kk+4]+a2*rgb[kk+7]+a3*rgb[kk+10]);B+=wy*(a0*rgb[kk+2]+a1*rgb[kk+5]+a2*rgb[kk+8]+a3*rgb[kk+11])}}
+        else{const w0=(1-fx)*(1-fy),w1=fx*(1-fy),w2=(1-fx)*fy,w3=fx*fy,k1=k0+W*3;R=w0*rgb[k0]+w1*rgb[k0+3]+w2*rgb[k1]+w3*rgb[k1+3];E=w0*rgb[k0+1]+w1*rgb[k0+4]+w2*rgb[k1+1]+w3*rgb[k1+4];B=w0*rgb[k0+2]+w1*rgb[k0+5]+w2*rgb[k1+2]+w3*rgb[k1+5]}
+        if(!only){const vg=1/o.vg[np];R*=g0*vg;E*=g1*vg;B*=g2*vg}
+        if(ref){const rx=Math.min(ref.G.w-1,Math.max(0,Math.round((X-G.ox)/G.s*ref.G.s+ref.G.ox))),ry=Math.min(ref.G.h-1,Math.max(0,Math.round((Y-G.oy)/G.s*ref.G.s+ref.G.oy))),t=ry*ref.G.w+rx;
+          if(ref.Q[t]>0){const e=(R-ref.A[t*3])**2+(E-ref.A[t*3+1])**2+(B-ref.A[t*3+2])**2,z=1/(1+e/3/(4*(Math.min(ref.V[t],ref.cap)+6)));w*=z*z}}
+        A[k*3]+=w*R;A[k*3+1]+=w*E;A[k*3+2]+=w*B;Q[k]+=w;const l=.3*R+.59*E+.11*B;V2[k]+=w*l*l}}}
+  const smp=[];for(let k=0;k<n;k++){const w=Q[k];if(w>1e-6){A[k*3]/=w;A[k*3+1]/=w;A[k*3+2]/=w;const l=.3*A[k*3]+.59*A[k*3+1]+.11*A[k*3+2];V2[k]=Math.max(0,V2[k]/w-l*l);if(k%37===0)smp.push(V2[k])}else Q[k]=0}
+  smp.sort((a,b)=>a-b);return{A,Q,V:V2,G,cap:Math.max(9,(smp[smp.length>>1]||0)*6)}}
+function gray(M){const n=M.Q.length,g=new Float32Array(n);for(let k=0;k<n;k++)g[k]=M.Q[k]>.02?.3*M.A[k*3]+.59*M.A[k*3+1]+.11*M.A[k*3+2]:-1;return g}
+
+function run(o){const n=F.length,[cx,cy]=o.crop;
+  // position weights inside a frame
+  const wm=o.wm=new Float32Array(W*Hh),vg=o.vg=new Float32Array(W*Hh).fill(1),mask=new Uint8Array(W*Hh),mx=cx*W,my=cy*Hh,fe=.05*Math.max(W,Hh);
+  for(let y=0;y<Hh;y++)for(let x=0;x<W;x++){const e=Math.min(x-mx,W-1-mx-x,y-my,Hh-1-my-y);if(e<0)continue;const a=(x+.5)/W,b=(y+.5)/Hh;if(o.boxes.some(r=>a>=r[0]&&a<=r[2]&&b>=r[1]&&b<=r[3]))continue;
+    const t=Math.min(1,(e+1)/fe),r2=((x-CX)/(W/2))**2+((y-CY)/(Hh/2))**2,i=y*W+x;mask[i]=1;wm[i]=Math.max(.02,t*t*(3-2*t))*Math.exp(-1.6*o.ctr*r2)}
+  // reference: a sharp frame near the middle
+  let ref=n>>1,bs=-1;for(let i=Math.floor(n*.3);i<=Math.min(n-1,Math.ceil(n*.7));i++){const g=F[i].g;let s=0;for(let k=W+1;k<g.length-1;k+=5)s+=(g[k+1]-g[k-1])**2;if(s>bs){bs=s;ref=i}}
+  const top=72,m1=Math.min(o.model,4);let cnt=0;F[ref].H=I3.slice();F[ref].ok=true;F[ref].z=1;
+  const R0=framePyr(F[ref],mask,top);
+  for(const dir of[1,-1]){let kf=R0,kH=I3,pH=I3,pP=R0;
+    for(let i=ref+dir;i>=0&&i<n;i+=dir){say(.05+.35*cnt++/n,'Lining up frame '+cnt+' of '+(n-1));const f=F[i],P=framePyr(f,mask,top);
+      const L=P.length-1,lo=Math.min(1,L),pk=P.map((l,k)=>k<lo?null:pick(l,k>1?6000:14000));
+      // start from the last position and, separately, from a wide search; keep whichever fits better
+      const attempt=(K,KH)=>{const H0=nrm(mul(inv(KH),pH)),go=H=>{let q={H,z:0,frac:0};for(let l=L;l>=lo;l--)q=lk(pk[l],K[l],q.H,l>1?Math.min(m1,l===L?2:4):m1,l>1?14:10);return q};
+        let r=go(H0);if(r.z<.93){const q=go(coarse(P[L],K[L],H0));if(q.z>r.z+.02&&q.frac>.3&&sane(q.H))r=q}
+        if(o.model===8){const q=lk(pk[lo],K[lo],r.H,8,12);if(1-q.z<.9*(1-r.z)&&sane(q.H))r=q}return r};
+      let r=attempt(kf,kH),H=mul(kH,r.H);
+      if((r.z<.88||r.frac<.65)&&pP!==kf){const r2=attempt(pP,pH);if(r2.z>r.z||(r2.z>.75&&r.frac<.65)){kf=pP;kH=pH;r=r2;H=mul(kH,r.H)}}
+      H=nrm(H);if(r.z>.6&&r.frac>.25&&sane(H)){f.H=H;f.ok=true;f.z=r.z;pH=H;pP=P}}}
+  const grp={};for(const f of F)if(f.ok)grp[f.lead]=(grp[f.lead]||0)+1;
+  const setW=()=>{const s=F.filter(f=>f.ok).map(f=>f.sharp).sort((a,b)=>a-b),p=s[Math.floor((s.length-1)*.8)]||1;const ng=Object.values(grp).filter(x=>x).length,e=ng<5?12:3,gs={};
+    for(const f of F)if(f.ok)gs[f.lead]=(gs[f.lead]||0)+f.sharp**12; // near-duplicates share one vote, mostly to the crispest
+    const gm={};for(const f of F)if(f.ok)gm[f.lead]=Math.max(gm[f.lead]||0,f.sharp);
+    for(const f of F)f.w=f.ok?Math.min(1,Math.max(.05,((grp[f.lead]>1?gm[f.lead]:f.sharp)/(ng<5?s[s.length-1]:p))**e))*(grp[f.lead]>1?f.sharp**12/gs[f.lead]:1):0};setW();
+  let G=geom(1,6e6,o.crop),M=render(G,o,null,false);
+  const GW=18,GH=Math.max(4,Math.round(GW*Hh/W)),fld=new Float64Array(GW*GH).fill(1);
+  for(let rd=0;rd<2;rd++){const T=pyr(gray(M),G.w,G.h,G.s,G.ox,G.oy,Math.max(G.w,G.h)/3),sI=new Float64Array(GW*GH),sM=new Float64Array(GW*GH);let c=0;
+    for(const f of F){if(!f.ok)continue;say(.42+.16*rd+.15*c++/n,'Fine-tuning, pass '+(rd+1)+' of 2');
+      const P=framePyr(f,mask,Math.max(W,Hh)/3);let r={H:f.H};if(rd===0)r=lk(pick(P[2],8000),T[2],r.H,o.model,10);r=lk(pick(P[1],14000),T[1],r.H,o.model,8);r=lk(pick(P[0],26000),T[0],r.H,o.model,8);
+      if(r.z>.45&&sane(r.H)){f.H=r.H;f.z=r.z}else{f.ok=false;continue}
+      // sharpness against the stack, exposure and dark corners
+      const g=P[0].g,h=f.H,t0=T[0];let gi=0,gt=0,a=[0,0,0],b=[0,0,0];const st=Math.max(3,Math.round(Math.sqrt(W*Hh/20000)));
+      for(let y=2;y<Hh-2;y+=st)for(let x=2;x<W-2;x+=st){const i=y*W+x;if(!mask[i]||g[i-1]<0||g[i+1]<0||g[i-W]<0||g[i+W]<0)continue;const at=(X,Y)=>{const q=app(h,(X-CX)/S,(Y-CY)/S);return samp(t0,q[0]*t0.s+t0.ox,q[1]*t0.s+t0.oy)};
+        const p=at(x-1,y),q=at(x+1,y),u=at(x,y-1),v=at(x,y+1);if(p<0||q<0||u<0||v<0)continue;gi+=(g[i+1]-g[i-1])**2+(g[i+W]-g[i-W])**2;gt+=(q-p)**2+(v-u)**2;
+        const e=app(h,(x-CX)/S,(y-CY)/S),k=(Math.round(e[1]*G.s+G.oy)*G.w+Math.round(e[0]*G.s+G.ox));if(!(M.Q[k]>0))continue;const V=vg[i],l=(f.rgb[i*3]*.3+f.rgb[i*3+1]*.59+f.rgb[i*3+2]*.11)/V,ml=.3*M.A[k*3]+.59*M.A[k*3+1]+.11*M.A[k*3+2];
+        if(Math.abs(l-ml)>45)continue;for(let c=0;c<3;c++){a[c]+=f.rgb[i*3+c]/V;b[c]+=M.A[k*3+c]}
+        const cell=Math.min(GH-1,y*GH/Hh|0)*GW+Math.min(GW-1,x*GW/W|0);sI[cell]+=l*f.gain[1];sM[cell]+=ml}
+      f.sharp=gi/(gt+1);if(o.exp&&a[1]>0)f.gain=a.map((v,i)=>Math.min(2,Math.max(.5,(b[i]+500)/(v+500))))}
+    if(o.exp){const ok=F.filter(f=>f.ok);for(let c=0;c<3;c++){const m=ok.reduce((s,f)=>s+f.gain[c],0)/ok.length;ok.forEach(f=>f.gain[c]/=m)}
+      const rt=fld.map((v,i)=>sM[i]>2000?sI[i]/sM[i]:0);let nz=[...rt].filter(x=>x);const mean=nz.reduce((a,b)=>a+b,0)/(nz.length||1)||1;
+      const sm=rt.map((_,i)=>{const X=i%GW,Y=i/GW|0;let s=0,w=0;for(let y=-1;y<2;y++)for(let x=-1;x<2;x++){const p=X+x,q=Y+y;if(p<0||q<0||p>=GW||q>=GH)continue;const r=rt[q*GW+p];if(r){s+=r;w++}}return w?s/w/mean:1});
+      for(let i=0;i<fld.length;i++)fld[i]=Math.min(1.6,Math.max(.4,fld[i]*sm[i]));
+      for(let y=0;y<Hh;y++){const b=Math.min(GH-1,Math.max(0,(y+.5)*GH/Hh-.5)),j=Math.min(GH-2,b|0),v=b-j;for(let x=0;x<W;x++){const a=Math.min(GW-1,Math.max(0,(x+.5)*GW/W-.5)),i=Math.min(GW-2,a|0),u=a-i,k=j*GW+i;vg[y*W+x]=(fld[k]*(1-u)+fld[k+1]*u)*(1-v)+(fld[k+GW]*(1-u)+fld[k+GW+1]*u)*v}}}
+    for(const k in grp)grp[k]=0;for(const f of F)if(f.ok)grp[f.lead]++;setW();
+    G=geom(1,6e6,o.crop);M=render(G,o,null,false)}
+  const used=F.filter(f=>f.ok).length;
+  if(o.rob&&used>3){say(.75,'Rejecting glare and outliers');M=render(G,o,M,false);M=render(G,o,M,false)}
+  const G2=geom(o.scale,12e6,o.crop);
+  fin=render(G2,o,o.rob&&used>3?M:null,true,null,i=>say(.8+.17*i/used,'Combining '+used+' frames'));
+  // best single frame, placed on the same canvas
+  let best=F[ref],bv=-1;for(const f of F)if(f.ok){const v=f.sharp*f.z;if(v>bv){bv=v;best=f}}
+  const one=render(G2,o,null,true,best);let mxw=0;for(const q of fin.Q)if(q>mxw)mxw=q;
+  const cov=new Uint8ClampedArray(G2.w*G2.h*4),C=[[42,29,82],[176,65,107],[255,216,74]];
+  for(let i=0;i<fin.Q.length;i++){const q=fin.Q[i];if(!q)continue;const t=Math.min(1.999,q/mxw*2),a=C[t|0],b=C[(t|0)+1],u=t%1;for(let c=0;c<3;c++)cov[i*4+c]=a[c]+(b[c]-a[c])*u;cov[i*4+3]=255}
+  const out=paint(fin,o.sharpen),on=paint(one,0),uniq=new Set(F.filter(f=>f.ok).map(f=>f.lead)).size;
+  postMessage({t:'done',w:G2.w,h:G2.h,out,one:on,cov,max:mxw,used,total:n,uniq,best:F.indexOf(best),fw:W,fh:Hh,bars:F.map(f=>[f.ok?f.w:0,f.ok?(grp[f.lead]>1?1:0):2])},[out.buffer,on.buffer,cov.buffer]);
+  F=[]}
+function paint(M,amt){const{A,Q}=M,{w,h,s}=M.G,o=new Uint8ClampedArray(w*h*4);let B=null;
+  if(amt>0){B=new Float32Array(A);const r=s/S>1.4?2:1;for(let p=0;p<r;p++){const a=new Float32Array(B);for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x;if(!Q[i]||!Q[i-1]||!Q[i+1]||!Q[i-w]||!Q[i+w]||!Q[i-w-1]||!Q[i-w+1]||!Q[i+w-1]||!Q[i+w+1])continue;for(let c=0;c<3;c++){const k=i*3+c,W3=w*3;B[k]=(a[k-W3-3]+a[k-W3+3]+a[k+W3-3]+a[k+W3+3]+2*(a[k-3]+a[k+3]+a[k-W3]+a[k+W3])+4*a[k])/16}}}}
+  for(let i=0;i<Q.length;i++){if(!Q[i])continue;for(let c=0;c<3;c++){const v=A[i*3+c];o[i*4+c]=B?v+amt*(v-B[i*3+c]):v}o[i*4+3]=255}return o}
+onmessage=e=>{const m=e.data;try{if(m.t==='frame'){addFrame(m.b,m.w,m.h);postMessage({t:'got'})}else if(m.t==='run'){run(m.o)}else if(m.t==='sharp'&&fin){const out=paint(fin,m.v);postMessage({t:'sharp',out},[out.buffer])}}catch(x){postMessage({t:'err',m:String(x&&x.message||x)})}};
+</script>
+<script>
+{
+const $=i=>document.getElementById(i),ca=$('ca'),cb=$('cb'),stage=$('stage'),pad=$('pad');
+let src=null,boxes=[],drawing=false,view='src',zoom=0,res=null,wk=null,busy=false,job=0,cur=0;
+const wurl=URL.createObjectURL(new Blob([$('wk').textContent],{type:'text/javascript'}));
+const say=t=>$('msg').textContent=t,prog=p=>{$('prog').hidden=p==null;if(p!=null)$('prog').firstChild.style.width=p*100+'%'};
+const mk=(w,h)=>Object.assign(document.createElement('canvas'),{width:w,height:h});
+const put=(d,w,h)=>{const c=mk(w,h);c.getContext('2d').putImageData(new ImageData(d,w,h),0,0);return c};
+
+/* ---------- viewer ---------- */
+function size(){const c=view==='src'?ca:res&&res.out;if(!c||!c.width)return;stage.style.height=Math.round(Math.max(240,Math.min(innerHeight*.58,620,stage.clientWidth*(view==='src'?c.height/c.width:Math.max(.62,c.height/c.width)))))+'px';const W=stage.clientWidth,H=stage.clientHeight,k=zoom&&view!=='src'?zoom/Math.min(2,devicePixelRatio||1):Math.min(W/c.width,H/c.height);
+  const w=c.width*k,h=c.height*k;pad.style.width=w+'px';pad.style.height=h+'px';pad.style.top=Math.max(0,(H-h)/2)+'px';stage.classList.toggle('px',zoom>=2);wipe()}
+function wipe(){const on=view==='cmp';$('bar').hidden=$('tl').hidden=$('tr').hidden=$('wipeL').hidden=!on;$('tr').textContent=+$('sh').value?'Stacked, sharpened':'Stacked';if(!on){cb.style.clipPath='';return}
+  const r=stage.getBoundingClientRect(),p=pad.getBoundingClientRect(),l=Math.max(r.left,p.left),w=Math.min(r.right,p.right)-l,x=l+w*$('wipe').value/100;$('bar').style.left=x-r.left+'px';cb.style.clipPath=`inset(0 0 0 ${Math.max(0,x-p.left)}px)`}
+function show(v){view=v;for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.dataset.v===v);$('key').hidden=v!=='cov';$('zoom').hidden=v==='src';cb.hidden=v!=='cmp';
+  if(v==='src')paintSrc();else{const cp=(c,s)=>{c.width=s.width;c.height=s.height;c.getContext('2d').drawImage(s,0,0)};cp(ca,v==='cmp'?res.one:res[v]);if(v==='cmp')cp(cb,res.out)}size()}
+$('tabs').onclick=e=>{const v=e.target.dataset.v;if(v)show(v)};
+$('zoom').onclick=e=>{const z=e.target.dataset.z;if(z==null)return;const fx=(stage.scrollLeft+stage.clientWidth/2)/pad.offsetWidth,fy=(stage.scrollTop+stage.clientHeight/2)/pad.offsetHeight;zoom=+z;for(const b of $('zoom').querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.z===z);size();stage.scrollLeft=fx*pad.offsetWidth-stage.clientWidth/2;stage.scrollTop=fy*pad.offsetHeight-stage.clientHeight/2;wipe()};
+$('wipe').oninput=wipe;stage.onscroll=wipe;const ro=new ResizeObserver(size);ro.observe($('left'));
+
+/* ---------- source preview ---------- */
+let last=null,tmp=null;
+function paintSrc(){if(!last||view!=='src')return;const w=last.width,h=last.height;if(ca.width!==w||ca.height!==h){ca.width=w;ca.height=h}const g=ca.getContext('2d');g.drawImage(last,0,0);
+  const x=w*$('cx').value/100,y=h*$('cy').value/100,lw=Math.max(2,w/400);g.fillStyle='rgba(16,20,24,.62)';g.beginPath();g.rect(0,0,w,h);g.rect(x,y,w-2*x,h-2*y);g.fill('evenodd');g.strokeStyle='#ffd84a';g.lineWidth=lw;g.strokeRect(x,y,w-2*x,h-2*y);
+  for(const b of tmp?[...boxes,tmp]:boxes){const X=b[0]*w,Y=b[1]*h,a=(b[2]-b[0])*w,c=(b[3]-b[1])*h;g.fillStyle='rgba(224,69,47,.55)';g.fillRect(X,Y,a,c);g.strokeStyle='#fff';g.strokeRect(X,Y,a,c)}}
+let want=null,peeking=false;
+async function peek(t){want=t;if(peeking||busy)return;peeking=true;try{while(want!=null&&src){const s=src,q=want;want=null;const c=await s.grab(q,Math.min(1,960/Math.max(s.w,s.h)));if(s===src){last=c;cur=q;paintSrc();size()}}}catch(e){say(e.message)}peeking=false}
+const pos=e=>{const r=pad.getBoundingClientRect();return[(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height].map(v=>Math.min(1,Math.max(0,v)))};
+let p0=null;
+stage.onpointerdown=e=>{if(!drawing||view!=='src')return;e.preventDefault();p0=pos(e);stage.setPointerCapture(e.pointerId)};
+stage.onpointermove=e=>{if(!p0)return;const p=pos(e);tmp=[Math.min(p[0],p0[0]),Math.min(p[1],p0[1]),Math.max(p[0],p0[0]),Math.max(p[1],p0[1])];paintSrc()};
+stage.onpointerup=stage.onpointercancel=()=>{if(!p0)return;if(tmp&&(tmp[2]-tmp[0])*(tmp[3]-tmp[1])>.0004)boxes.push(tmp);p0=tmp=null;setDraw(false);$('unbox').disabled=!boxes.length;paintSrc()};
+function setDraw(v){drawing=v;$('box').setAttribute('aria-pressed',v);$('box').textContent=v?'Drag over the picture':'Mark area to ignore';stage.style.touchAction=v?'none':'';stage.style.cursor=v?'crosshair':''}
+$('box').onclick=()=>{setDraw(!drawing);if(drawing){show('src');stage.scrollIntoView({block:'nearest'})}};
+$('unbox').onclick=()=>{boxes=[];$('unbox').disabled=true;paintSrc()};
+
+/* ---------- controls ---------- */
+const T=k=>src?src.dur*$(k).value/1000:0,ft=t=>src&&src.sample?'frame '+(Math.round(t)+1):Math.floor(t/60)+':'+(t%60).toFixed(1).padStart(4,'0');
+function labels(){$('o-a').value=ft(T('a'));$('o-b').value=ft(T('b'));for(const k of['cx','cy','ctr','sh'])$('o-'+k).value=$(k).value+'%';$('o-n').value=src&&src.sample?'36 (all of sample)':$('n').value}
+for(const k of['a','b'])$(k).oninput=()=>{if(+$('a').value>+$('b').value-10){if(k==='a')$('b').value=+$('a').value+10;else $('a').value=$('b').value-10}labels();if(view!=='src'&&res&&!busy)show('src');peek(T(k))};
+for(const k of['cx','cy'])$(k).oninput=()=>{labels();if(view!=='src'&&!busy)show('src');paintSrc()};
+for(const k of['ctr','n'])$(k).oninput=labels;
+let st=0;$('sh').oninput=()=>{labels();clearTimeout(st);st=setTimeout(()=>wk&&res&&!busy&&wk.postMessage({t:'sharp',v:$('sh').value/100}),120)};
+
+/* ---------- sources ---------- */
+function setSrc(s,info){src=s;res=null;boxes=[];$('unbox').disabled=true;for(const b of $('tabs').children)b.disabled=b.dataset.v!=='src';$('after').hidden=$('sbox').hidden=true;$('a').value=0;$('b').value=1000;$('info').textContent=info;$('run').disabled=false;show('src');labels()}
+async function openVideo(file){halt();say('Opening video…');const v=document.createElement('video');v.muted=true;v.playsInline=true;v.preload='auto';v.src=URL.createObjectURL(file);
+  try{await new Promise((ok,no)=>{v.onloadeddata=ok;v.onerror=()=>no(Error("This browser can't play that video. Try an MP4 (H.264) copy."));setTimeout(()=>no(Error('The video took too long to open. Try a shorter or smaller copy.')),30000);v.load();v.play().then(()=>v.pause()).catch(()=>{})});
+    v.pause();let dur=v.duration;if(!isFinite(dur)){v.currentTime=1e7;await new Promise(r=>{v.ondurationchange=()=>isFinite(v.duration)&&r();setTimeout(r,4000)});dur=isFinite(v.duration)?v.duration:v.currentTime}
+    const w=v.videoWidth,h=v.videoHeight;if(!w)throw Error('That file has no picture track.');
+    const grab=async(t,k)=>{t=Math.min(Math.max(0,t),Math.max(0,dur-.04));if(Math.abs(v.currentTime-t)>1e-3)await new Promise(r=>{const d=setTimeout(r,4000);v.onseeked=()=>{clearTimeout(d);r()};v.currentTime=t});const c=mk(Math.round(w*k),Math.round(h*k)),g=c.getContext('2d',{willReadFrequently:true});g.imageSmoothingQuality='high';g.drawImage(v,0,0,c.width,c.height);return c};
+    setSrc({w,h,dur,grab},`${w} × ${h}, ${dur.toFixed(1)} s`);say('Set the trim, then stack the frames.');peek(0)}catch(e){say(e.message)}}
+$('file').onchange=e=>{const f=e.target.files[0];if(f)openVideo(f);e.target.value=''};
+document.ondragover=e=>e.preventDefault();document.ondrop=e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)openVideo(f)};
+
+function picture(){const c=mk(1100,760),g=c.getContext('2d');let G=g.createLinearGradient(0,0,0,520);G.addColorStop(0,'#2b6a9b');G.addColorStop(1,'#f3cf9a');g.fillStyle=G;g.fillRect(0,0,1100,760);
+  g.fillStyle='#fff3cf';g.beginPath();g.arc(760,250,70,0,7);g.fill();
+  [['#7d8fae',330,60,.006],['#4f6d86',400,46,.011],['#2f5560',470,30,.017]].forEach(([f,y,a,k],i)=>{g.fillStyle=f;g.beginPath();g.moveTo(0,760);for(let x=0;x<=1100;x+=4)g.lineTo(x,y+a*Math.sin(x*k+i*2)+a*.4*Math.sin(x*k*2.7+i));g.lineTo(1100,760);g.fill()});
+  g.fillStyle='#1d3f3f';g.fillRect(0,560,1100,200);let r=7;const rnd=()=>(r=r*16807%2147483647)/2147483647;
+  for(let i=0;i<90;i++){const x=rnd()*1100,h=40+rnd()*70,y=590+rnd()*30;g.fillStyle=['#17332f','#245048','#2f6353'][i%3];g.beginPath();g.moveTo(x,y-h);g.lineTo(x+h*.24,y);g.lineTo(x-h*.24,y);g.fill()}
+  g.fillStyle='#d8573b';g.fillRect(300,520,130,80);g.fillStyle='#7c2c22';g.beginPath();g.moveTo(285,520);g.lineTo(365,470);g.lineTo(445,520);g.fill();g.fillStyle='#ffe9a8';for(const x of[318,356,394])g.fillRect(x,540,20,24);
+  g.fillStyle='#f6efe0';g.fillRect(0,640,1100,120);g.fillStyle='#22313a';g.font='700 46px Georgia,serif';g.fillText('The Lake Road in Autumn',250,694);g.font='19px Georgia,serif';g.fillText('Plate 14.  Colour lithograph, printed in six inks on wove paper',252,726);
+  g.strokeStyle='#22313a';for(let i=0;i<30;i++){g.lineWidth=1+(i>14);g.beginPath();g.moveTo(870+i*5,660);g.lineTo(870+i*5,730);g.stroke()}
+  return c}
+async function openSample(auto){halt();const id=++job;say('Preparing the sample clip…');const pic=picture(),fr=[],w=640,h=420;
+  for(let i=0;i<36;i++){const c=mk(w,h),g=c.getContext('2d'),t=i/35,hold=t>.35&&t<.6,e=t<.35?t/.35*.5:hold?.5:.5+(t-.6)/.4*.5;
+    g.translate(w/2,h/2);g.rotate(.03*Math.sin(i*.9));const k=1+.03*Math.sin(i*.6);g.scale(k,k);g.translate(-(340+e*430)-4*Math.sin(i*2.1),-(480+50*Math.sin(e*5))-3*Math.cos(i*1.7));g.drawImage(pic,0,0);g.setTransform(1,0,0,1,0,0);
+    let G=g.createRadialGradient(w/2,h/2,120,w/2,h/2,390);G.addColorStop(0,'rgba(0,0,0,0)');G.addColorStop(1,'rgba(0,0,0,.6)');g.fillStyle=G;g.fillRect(0,0,w,h);
+    const gx=200+260*t;G=g.createRadialGradient(gx,130,0,gx,130,46);G.addColorStop(0,'rgba(255,255,255,.85)');G.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=G;g.fillRect(0,0,w,h);
+    const b=await new Promise(r=>c.toBlob(r,'image/jpeg',.16));fr.push(await createImageBitmap(b));if(id!==job)return}
+  setSrc({w,h,dur:35,sample:true,frames:36,grab:async(t,k)=>{const c=mk(Math.round(w*k),Math.round(h*k));c.getContext('2d',{willReadFrequently:true}).drawImage(fr[Math.min(35,Math.max(0,Math.round(t)))],0,0,c.width,c.height);return c}},'Made-up sample: 36 heavily compressed frames of a drawn print, with a pan, hand shake, dark corners and a moving glare spot.');
+  await peek(0);if(auto)run();else say('Sample loaded. Stack the frames to see the result.')}
+$('sample').onclick=()=>openSample(true);
+
+/* ---------- run ---------- */
+function halt(){job++;if(wk){wk.terminate();wk=null}busy=false;prog(null);$('stop').hidden=true;$('run').disabled=!src}
+$('stop').onclick=()=>{halt();say('Stopped.');show('src')};
+async function run(){if(!src)return;halt();const id=++job,s=src;busy=true;$('run').disabled=true;$('stop').hidden=false;wk=new Worker(wurl);const w=wk;let got=null;
+  const fail=m=>{if(id!==job)return;halt();say('That failed: '+m+'. Try fewer frames or a smaller working size.')};
+  w.onerror=e=>fail(e.message||'the browser ran out of memory');
+  w.onmessage=e=>{if(id!==job)return;const m=e.data;if(m.t==='got')got&&got();else if(m.t==='p'){prog(.3+.7*m.p);say(m.m+'…')}else if(m.t==='err')fail(m.m);else if(m.t==='sharp'){if(res){res.out=put(m.out,res.w,res.h);if(view==='out'||view==='cmp'){const x=stage.scrollLeft,y=stage.scrollTop;show(view);stage.scrollLeft=x;stage.scrollTop=y}}}else if(m.t==='done')finish(m)};
+  const k=Math.min(1,+$('size').value/Math.max(s.w,s.h)),fw=Math.round(s.w*k),fh=Math.round(s.h*k),a=T('a'),b=T('b');
+  let n=s.sample?Math.max(3,Math.round(b)-Math.round(a)+1):+$('n').value;const cap=Math.floor(420e6/(fw*fh*4)),cut=n>cap;n=Math.min(n,cap);
+  try{for(let i=0;i<n;i++){prog(.3*i/n);say(`Reading frame ${i+1} of ${n}${cut?' (fewer, to fit in memory)':''}…`);const c=await s.grab(a+(b-a)*i/(n-1),k);if(id!==job)return;
+      const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data.buffer,p=new Promise(r=>got=r);w.postMessage({t:'frame',b:d,w:c.width,h:c.height},[d]);await p;if(id!==job)return}
+    w.postMessage({t:'run',o:{crop:[$('cx').value/100,$('cy').value/100],boxes,model:+$('model').value,scale:+$('scale').value,ctr:$('ctr').value/100,rob:$('rob').checked,exp:$('exp').checked,sharpen:$('sh').value/100}})}catch(e){fail(e.message)}}
+$('run').onclick=()=>{run();stage.scrollIntoView({block:'nearest'})};
+function finish(m){let xs=0,xc=0;for(let y=0;y<m.h;y+=9)for(let x=0;x<m.w;x+=9)if(m.one[(y*m.w+x)*4+3]){xs+=x;xc++}if(xc)$('wipe').value=100*xs/xc/m.w; // start the wipe in the middle of the single frame
+  busy=false;prog(null);$('stop').hidden=true;$('run').disabled=false;res={w:m.w,h:m.h,out:put(m.out,m.w,m.h),one:put(m.one,m.w,m.h),cov:put(m.cov,m.w,m.h)};
+  for(const b of $('tabs').children)b.disabled=false;$('after').hidden=$('sbox').hidden=false;$('kmax').textContent='About '+Math.max(1,Math.round(m.max))+' good frames';
+  $('strip').innerHTML=m.bars.map(([w,k])=>`<i class="${k===2?'x':k?'d':''}" style="height:${Math.round(w*100)}%"></i>`).join('');
+  let t=`Combined ${m.used} of ${m.total} frames into ${m.w} × ${m.h}. ${m.uniq} ${m.uniq===1?'was':'were'} really different.`;
+  if(m.used<3)t='Almost no frames lined up. Check the trim, mark any captions to ignore, or pick a shorter stretch.';else if(m.uniq<5)t+=' With so few different frames, expect little or no gain. Check it against Best frame.';
+  say(t);show('cmp')}
+$('save').onclick=()=>{if(!res)return;res.out.toBlob(b=>{if(!b){$('smsg').textContent='That image is too large to save here. Try a smaller output scale.';return}
+  const a=document.createElement('a'),u=URL.createObjectURL(b);a.href=u;a.download='recovered-still.png';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);$('smsg').textContent='Saved as recovered-still.png.'},'image/png')};
+labels();openSample(true);
+}
+</script>
+</body></html>
